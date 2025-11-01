@@ -69,7 +69,8 @@ router.post('/', async (req, res) => {
                     servicoId,
                     colaboradorId,
                     status: 'Disponivel',
-                }))
+                })),
+                { session }
             );
         }
 
@@ -106,6 +107,12 @@ router.post('/filter', async (req, res) => {
 router.get('/salao/:salaoId', async (req, res) => {
     try {
         const { salaoId } = req.params;
+
+        //Validando
+        if (!mongoose.Types.ObjectId.isValid(salaoId)) {
+            return res.status(400).json({ error: true, message: 'salaoId inválido' });
+        }
+
         let listaColaboradores = [];
 
         // Buscar relacionamentos (StatusColaborador)
@@ -116,15 +123,31 @@ router.get('/salao/:salaoId', async (req, res) => {
             .populate('colaboradorId')
             .select('colaboradorId dataCadastro status');
 
-        // Montar lista com especialidades
+            // Montar lista com especialidades
+
+            //Problema de caso (N+1), uma querry para cada 
+        const colaboradorIds = colaboradores.map(c => c.colaboradorId._id);
+        const todasEspecialidades = await Especialidade.find({
+            colaboradorId: { $in: colaboradorIds }
+        });
+        //Mapeando especialidades por colaborador
+        const especialidadesPorColaborador = {};
+        todasEspecialidades.forEach(e => {
+            const id = e.colaboradorId.toString();
+            if (!especialidadesPorColaborador[id]) {
+                especialidadesPorColaborador[id] = [];
+            }
+            especialidadesPorColaborador[id].push(e.servicoId);
+        });
+
+        //Lista consultando mapa
         for (let colaborador of colaboradores) {
-            const especialidades = await Especialidade.find({
-                colaboradorId: colaborador.colaboradorId._id,
-            });
+            const colaboradorIdStr = colaborador.colaboradorId._id.toString();
+            const especialidades = especialidadesPorColaborador[colaboradorIdStr] || [];
 
             listaColaboradores.push({
                 ...colaborador._doc,
-                especialidades: especialidades.map((e) => e.servicoId),
+                especialidades: especialidades,
             });
         }
 
@@ -154,8 +177,17 @@ router.put('/:colaboradorId', async (req, res) => {
         const { vinculo, vinculoId, especialidades } = req.body;
         const { colaboradorId } = req.params;
 
+        //Validando
+        if (!mongoose.Types.ObjectId.isValid(colaboradorId)) {
+            return res.status(400).json({ error: true, message: 'colaboradorId inválido!' });
+        }
+
         // Atualizar dados principais
-        await Colaborador.findByIdAndUpdate(colaboradorId, req.body);
+        const colaborador = await Colaborador.findByIdAndUpdate(colaboradorId, req.body, { new: true });
+
+        if (!colaborador) {
+            return res.status(404).json({ error: true, message: 'Colaborador não encontrado!' });
+        }
 
         // Atualizar vínculo (StatusColaborador)
         if (vinculo) {
@@ -186,10 +218,23 @@ router.put('/:colaboradorId', async (req, res) => {
 // ===================================================
 router.delete('/vinculo/:id', async (req, res) => {
     try {
-        await StatusColaborador.findByIdAndUpdate(req.params.id, {
-            status: 'Excluido',
-        });
-        res.json({ error: false });
+        const { id } = req.params;
+        //Validando
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ error: true, message: 'ID inválido' });
+        }
+
+        const vinculo = await StatusColaborador.findByIdAndUpdate(
+            id,
+            { status: 'Excluido' },
+            { new: true }
+        );
+
+        if (!vinculo) {
+            return res.status(404).json({ error: true, message: 'Relação não encontrada!' });
+        }
+
+        res.json({ error: false, message: 'Colaborador desrrelacionado com sucesso!' });
     } catch (err) {
         res.json({ error: true, message: err.message });
     }
